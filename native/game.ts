@@ -6,21 +6,35 @@
 // session (src/session.js: command ids, undo, replay envelopes, progress,
 // achievements, the game's settings) and the save document (src/store.js).
 import * as RulesJs from "../src/rules.js";
+import * as MarketJs from "../src/market.js";
 import * as ContentJs from "../src/content.js";
 import * as SessionJs from "../src/session.js";
 import * as StoreJs from "../src/store.js";
 
 export interface Cell { t: number; dept?: string }
-export interface Display { id: string; deptId: string; x: number; y: number; level: number; capacity: number; stock: number; price: number; unitCost: number }
+export interface Display { id: string; deptId: string; x: number; y: number; level: number; capacity: number; stock: number; price: number; unitCost: number; referencePrice?: number; cold?: "fridge" | "freezer" | null; doorSince?: number | null }
 export interface Checkout { id: string; x: number; y: number; level: number; queue: string[] }
-export interface Department { id: string; key: string; name: string; unlocked: boolean; unlockCost: number }
+export interface Department { id: string; key: string; name: string; unlocked: boolean; unlockCost: number; reserve?: number; camera?: boolean }
 export interface Customer {
   id: string; x: number; y: number; status: string; targetDisplayId: string | null; checkoutId: string | null;
-  patience: number; patienceMax: number;
+  patience: number; patienceMax: number; payment?: "cash" | "card"; cardReadyAt?: number; favorite?: string | null;
 }
-export interface Goals { serve?: number; earn?: number; unlock?: number; maxAngry?: number }
+export interface Goals { serve?: number; earn?: number; unlock?: number; maxAngry?: number; deliver?: number }
 export interface Allowed { restock: boolean; serve: boolean; hire: boolean; upgrade: boolean; unlock: boolean; undo: boolean; [k: string]: boolean }
+export interface MarketOrder {
+  phase: "waiting" | "packed" | "out"; lines: { deptId: string; units: number }[];
+  payout: number; deadline: number; arrival?: number; departedAt?: number;
+}
+export type FloorIssue = "spill" | "trash" | "glass";
+export type MarketRole = "keeper" | "clerk" | "technician";
+export interface MarketState {
+  team: Record<MarketRole, boolean>; dough: number; bakeAt: number | null;
+  lost: number; recovered: number; reputation: number; route: { x: number; y: number }[];
+  spoiled: number; delivered: number; missed: number; cleaned: number;
+  order: MarketOrder | null; spill: { x: number; y: number; kind: FloorIssue } | null;
+}
 export interface State {
+  market?: MarketState;
   tick: number; phase: "active" | "won" | "lost"; terminalReason: string | null; seed: number;
   money: number; invalidCount: number; commandCount: number;
   grid: { w: number; h: number; cells: Cell[][] };
@@ -31,13 +45,14 @@ export interface State {
   config: { maxTicks: number; moveLimit: number | null; goals: Goals; allowed: Allowed; initialStocked: boolean };
 }
 export interface GameEvent { kind: string; result?: string; displayId?: string; checkoutId?: string; deptId?: string; amount?: number; customerId?: string }
+export interface FloorPlan { wideAisles: boolean; stockroomLanes: boolean }
 export interface Config {
   id: string; name: string; seed: number; map: string; goals: Goals; par?: { ticks: number }; theme: string; blurb?: string;
   tutorial?: { steps: { text: string; require?: Require }[] }; mastery?: boolean; maxTicks: number; moveLimit?: number | null;
-  allowed: Allowed; initialStocked?: boolean; dailyDate?: string;
+  allowed: Allowed; initialStocked?: boolean; dailyDate?: string; marketDay?: boolean; floorPlan?: FloorPlan;
 }
 export interface Require { type: string; role?: string; targetKind?: string }
-export interface Command { type: string; displayId?: string; checkoutId?: string; deptId?: string; role?: string; targetKind?: string; targetId?: string }
+export interface Command { type: string; displayId?: string; checkoutId?: string; deptId?: string; role?: string; targetKind?: string; targetId?: string; price?: number }
 export interface Action extends Command { label: string }
 export interface Verdict { ok: boolean; reason?: string }
 export interface Score {
@@ -49,6 +64,7 @@ export interface Achievement { key: string; name: string; desc: string }
 export interface Progress {
   journey: Record<string, { won: boolean; best: number }>; challenges: Record<string, { won: boolean; best: number }>;
   daily: Record<string, { score: number; phase: string }>; tutorialsDone: string[]; achievements: Record<string, boolean>;
+  market: { delivered: boolean; guests: number };
   guestsServedTotal: number; winStreak: number; bestStreak: number;
 }
 export interface Settings { theme: string | null; colorblind: string; leftHanded: boolean; haptics: boolean; camera: string; tutorialsDone: string[] }
@@ -70,7 +86,8 @@ export interface LocalEntry { name: string; score: number; date?: string; durati
 interface RulesApi {
   TILE: Record<"FLOOR" | "WALL" | "ENTRANCE" | "STOCKROOM" | "DISPLAY" | "CHECKOUT", number>;
   TICK_MS: number;
-  restockCost(d: Display): number;
+  restockCost(d: Display, state?: State): number;
+  supplierQuote(state: State, d: Display): { unit: number; units: number; ticks: number; special: boolean };
   upgradeCost(s: State, kind: "display" | "checkout", target: Display | Checkout): number;
   queueSlot(s: State, c: Checkout, index: number): { x: number; y: number };
 }
@@ -80,6 +97,7 @@ interface ContentApi {
   tutorialStages(): Config[];
   challengeStages(): Config[];
   practiceConfig(pace: string): Config;
+  marketDayConfig(options?: FloorPlan & { floral: boolean; trained: boolean }): Config;
   dailyConfig(dateIso: string): Config;
   dailyDateUtc(now?: Date): string;
   themeById(id: string): Theme;
@@ -105,6 +123,10 @@ interface StoreApi {
   localEntries(boards: unknown, board: string, date: string | null): LocalEntry[];
 }
 
+export const Market = MarketJs as unknown as {
+  CAMERA_COST: number; DOUGH_COST: number; MARKET_ROLES: Record<MarketRole, { name: string; cost: number }>;
+  reserveLimit(state: State): number;
+};
 export const Rules = RulesJs as unknown as RulesApi;
 export const Content = ContentJs as unknown as ContentApi;
 export const Sess = SessionJs as unknown as SessionApi;

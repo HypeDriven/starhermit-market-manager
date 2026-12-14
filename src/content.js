@@ -414,6 +414,29 @@ export function practiceConfig(difficulty) {
   });
 }
 
+// --- Market Day -------------------------------------------------------------
+
+export function marketDayConfig({ wideAisles = false, stockroomLanes = false, floral = false, trained = false } = {}) {
+  const departmentRow = floral ? '..aa.bb.cc.dd.e' : '..aa..bb..cc.dd';
+  const empty = '...............';
+  const lanes = '..C........C...';
+  const departments = [dept('a', 'bakery'), dept('b', 'produce'), dept('c', 'dairy'), dept('d', 'deli')];
+  if (floral) departments.push(dept('e', 'floral'));
+  return stage({
+    id: 'market-day', name: 'Market Day',
+    map: withDoor(room(17, 10, [
+      departmentRow, wideAisles ? empty : departmentRow, wideAisles ? departmentRow : empty,
+      stockroomLanes ? empty : lanes, empty, '......S........', stockroomLanes ? lanes : empty, empty,
+    ])),
+    departments,
+    marketDay: true, floorPlan: { wideAisles, stockroomLanes },
+    seed: 9287, maxTicks: 252, spawnInterval: 8, spawnJitter: 2,
+    patience: 30, startingMoney: 90, theme: 'meadow',
+    goals: { serve: 16, deliver: 1 },
+    staff: trained ? { cashierEvery: 3 } : {},
+  });
+}
+
 // --- Daily ------------------------------------------------------------------
 
 // One shared seed and ruleset per UTC day. Immutable once published.

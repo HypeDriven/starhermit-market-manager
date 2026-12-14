@@ -29,6 +29,9 @@ const SFX: Record<string, string> = {
   spawn: "spawn", take: "take", restock: "restock", served: "served", "left-angry": "left-angry", "left-empty": "left-empty",
   hire: "hire", upgrade: "upgrade", unlock: "unlock", won: "won", lost: "lost", error: "error", uiClick: "ui-click",
   countdown: "countdown", achievement: "achievement",
+  "order-arrived": "spawn", "pack-order": "take", "dispatch-order": "restock", delivered: "served",
+  "order-expired": "left-empty", "buy-stock": "restock", "card-start": "countdown",
+  "rolls-ready": "take", "stock-recovered": "unlock", "stock-missing": "left-empty", "clean-floor": "restock", spill: "left-empty", trash: "left-empty", glass: "left-empty", spoiled: "left-empty",
 };
 const clips = new Map<string, AudioClip>();
 

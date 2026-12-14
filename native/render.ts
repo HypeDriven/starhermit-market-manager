@@ -107,7 +107,7 @@ const DIM = {
   headR: 0.11,
 };
 
-export interface Pick { kind: "display" | "checkout" | "department" | "floor"; id?: string; x?: number; y?: number }
+export interface Pick { kind: "display" | "checkout" | "department" | "floor" | "market"; id?: string; x?: number; y?: number }
 export interface Target { kind: string; id?: string; x?: number; y?: number }
 
 // ---------------------------------------------------------------------------------------------
@@ -290,7 +290,7 @@ let paused = false;
 interface View {
   group: Group; mats: (MeshStandardMaterial | MeshLambertMaterial)[]; level: number; lift: number; liftTarget?: number; baseY: number; flash: number;
   goods?: InstancedMesh; goodsMat?: MeshStandardMaterial | MeshLambertMaterial; awningMat?: MeshStandardMaterial | MeshLambertMaterial;
-  tarp?: Mesh; hit?: Mesh; deptId?: string; deptIndex?: number; capacity?: number; headMat?: MeshStandardMaterial | MeshLambertMaterial;
+  tarp?: Mesh; hit?: Mesh; door?: Group; securityCamera?: Mesh; deptId?: string; deptIndex?: number; capacity?: number; headMat?: MeshStandardMaterial | MeshLambertMaterial;
 }
 interface Person { group: Group; bodyMat: Material; headMat: Material }
 interface CustomerView extends Person { ring: Mesh; ringMat: MeshBasicMaterial; fromX: number; fromZ: number; toX: number; toZ: number; lerpT: number }
@@ -309,6 +309,9 @@ let groundMesh: Mesh | null = null;
 let archMats: (MeshStandardMaterial | MeshLambertMaterial)[] = [];
 let discMesh: InstancedMesh | null = null;
 let propsGroup: Group | null = null;
+let deliveryCounter: Group | null = null;
+let entranceSpill: Mesh | null = null;
+let deliveryRunner: Group | null = null;
 
 let lastState: State | null = null;
 let lastConfig: Config | null = null;
@@ -421,6 +424,9 @@ function clearMarket(): void {
   floorMesh = wallMesh = discMesh = null;
   archMats = [];
   propsGroup = null;
+  deliveryCounter = null;
+  entranceSpill = null;
+  deliveryRunner = null;
   hoverView = null;
   hoveredPick = null;
   hoverMarker.visible = false;
@@ -442,6 +448,7 @@ export function buildMarket(state: State, config: Config | null, themeObj: Theme
   buildWalls(state);
   buildEntranceArch(state);
   buildStockroom(state, deco);
+  if (state.market) buildMarketDetails(state);
   const discSpots: [number, number, number][] = [];
   for (const d of state.displays) {
     const view = buildDisplayView(state, d, deco);
@@ -579,6 +586,47 @@ function buildStockroom(state: State, deco: () => number): void {
   marketGroup.add(group);
 }
 
+function buildMarketDetails(state: State): void {
+  const entrance = state.entrance;
+  if (entrance) {
+    const { wx, wz } = worldFromTile(entrance.x, entrance.y);
+    entranceSpill = new Mesh(new CircleGeometry(0.42, 15), new MeshBasicMaterial({ color: 0x147e9a, transparent: true, opacity: 0.8, depthWrite: false }));
+    entranceSpill.rotation.x = -PI / 2;
+    entranceSpill.scale.set(1.15, 0.75, 1);
+    entranceSpill.position.set(wx, 0.025, wz);
+    entranceSpill.visible = false;
+    marketGroup.add(entranceSpill);
+  }
+  const stockroom = state.stockroom;
+  if (stockroom) {
+    const { wx, wz } = worldFromTile(stockroom.x + 1, stockroom.y);
+    const counter = new Group();
+    counter.position.set(wx, 0, wz);
+    const base = new Mesh(boxGeo, std(0x1d6b5c));
+    base.position.y = 0.22;
+    base.scale.set(0.68, 0.44, 0.48);
+    base.userData.pick = { kind: "market", id: "desk" };
+    const top = new Mesh(boxGeo, std(0xd9a267));
+    top.position.y = 0.46;
+    top.scale.set(0.76, 0.08, 0.56);
+    top.userData.pick = base.userData.pick;
+    base.castShadow = top.castShadow = true;
+    counter.add(base, top);
+    counter.movable = false;
+    marketGroup.add(counter);
+    interactive.push(base, top);
+    deliveryCounter = counter;
+    const runner = makePerson(0xdd7b27, wx, wz).group;
+    const parcel = new Mesh(boxGeo, std(0xc79962));
+    parcel.scale.set(0.22, 0.21, 0.2);
+    parcel.position.set(0, 0.39, 0.21);
+    runner.add(parcel);
+    runner.visible = false;
+    deliveryRunner = runner;
+    marketGroup.add(runner);
+  }
+}
+
 /** One display: counter base, two shelf boards, side posts, the awning strip and instanced goods. */
 function buildDisplayView(state: State, d: State["displays"][number], deco?: () => number): View {
   const rng = deco || mulberry32(1);
@@ -637,6 +685,28 @@ function buildDisplayView(state: State, d: State["displays"][number], deco?: () 
   }
   if (goods.instanceColor) goods.instanceColor.needsUpdate = true;
   group.add(goods);
+  let door: Group | undefined;
+  if (d.cold) {
+    door = new Group();
+    door.position.set(-0.43, DIM.shelfBaseH, 0.26);
+    const glass = new Mesh(boxGeo, new MeshBasicMaterial({ color: d.cold === "freezer" ? 0xbbdcff : 0x7adde6, transparent: true, opacity: 0.29, depthWrite: false }));
+    glass.scale.set(0.86, 0.44, 0.035);
+    glass.position.set(0.43, 0.22, 0);
+    const handle = new Mesh(boxGeo, baseMat);
+    handle.scale.set(0.045, 0.19, 0.055);
+    handle.position.set(0.79, 0.22, 0.027);
+    door.add(glass, handle);
+    group.add(door);
+  }
+  let securityCamera: Mesh | undefined;
+  if (state.market) {
+    securityCamera = new Mesh(boxGeo, std(0x243a40));
+    securityCamera.scale.set(0.12, 0.09, 0.16);
+    securityCamera.position.set(0.35, awning.position.y + 0.09, 0.1);
+    securityCamera.rotation.x = 0.28;
+    securityCamera.visible = false;
+    group.add(securityCamera);
+  }
   // tarp for locked departments (also the department pick target)
   const tarp = new Mesh(boxGeo, std(0x8f9094, { roughness: 1 }));
   tarp.scale.set(0.98, 0.7, 0.7);
@@ -656,7 +726,7 @@ function buildDisplayView(state: State, d: State["displays"][number], deco?: () 
   interactive.push(hit, tarp);
   if (!deptTarps.has(d.deptId)) deptTarps.set(d.deptId, []);
   deptTarps.get(d.deptId)!.push(tarp);
-  return { group, mats, goods, goodsMat, awningMat, tarp, hit, deptId: d.deptId, deptIndex, level: d.level, capacity: d.capacity, flash: 0, lift: 0, baseY: 0 };
+  return { group, mats, goods, goodsMat, awningMat, tarp, hit, door, securityCamera, deptId: d.deptId, deptIndex, level: d.level, capacity: d.capacity, flash: 0, lift: 0, baseY: 0 };
 }
 
 function rebuildDisplayView(state: State, d: State["displays"][number]): void {
@@ -827,6 +897,29 @@ export function syncState(state: State, events: readonly GameEvent[]): void {
   if (!state || !state.grid || !built && displayViews.size === 0 && !lastState) return;
   const first = !lastState;
   lastState = state;
+  if (entranceSpill) {
+    const kind = state.market?.spill?.kind;
+    entranceSpill.visible = !!kind;
+    const mat = entranceSpill.material as MeshBasicMaterial;
+    mat.color.setHex(kind === "trash" ? 0xc49050 : kind === "glass" ? 0xaca77a : 0x147e9a);
+  }
+  if (deliveryRunner && state.market) {
+    const order = state.market.order;
+    deliveryRunner.visible = order?.phase === "out";
+    if (order?.phase === "out") {
+      const route = state.market.route;
+      const elapsed = state.tick - (order.departedAt ?? state.tick);
+      const duration = (order.arrival ?? state.tick + 1) - (order.departedAt ?? state.tick);
+      const at = Math.min(route.length - 1, Math.floor(elapsed * route.length / duration));
+      const tile = route[at];
+      if (tile) {
+        const { wx, wz } = worldFromTile(tile.x, tile.y);
+        const next = route[at + 1];
+        deliveryRunner.position.set(wx, 0, wz);
+        if (next) deliveryRunner.rotation.y = Math.atan2(next.x - tile.x, next.y - tile.y);
+      }
+    }
+  }
   for (const d of state.displays) {
     let view = displayViews.get(d.id);
     if (!view) continue;
@@ -836,6 +929,8 @@ export function syncState(state: State, events: readonly GameEvent[]): void {
     }
     const dept = state.departments.find((p) => p.id === d.deptId);
     view.goods!.count = dept && dept.unlocked ? Math.max(0, Math.min(d.stock, d.capacity)) : 0;
+    if (view.door) view.door.rotation.y = d.doorSince === null ? 0 : -1.4;
+    if (view.securityCamera) view.securityCamera.visible = !!dept?.camera;
   }
   updateDepartments(state);
   for (const role of Object.keys(staffViews)) {
@@ -1056,6 +1151,7 @@ function positionForTarget(t: Target): { x: number; z: number } | null {
     tarp.getWorldPosition(p);
     return { x: p.x, z: p.z };
   }
+  if (t.kind === "market" && deliveryCounter) return { x: deliveryCounter.position.x, z: deliveryCounter.position.z };
   if (t.kind === "floor" && typeof t.x === "number") { const { wx, wz } = worldFromTile(t.x, t.y!); return { x: wx, z: wz }; }
   return null;
 }
@@ -1341,6 +1437,7 @@ export function targetRects(): { kind: string; id: string; x: number; y: number;
     else box("display", id, p.x, p.z, 0.5, 0.4, 0.9);
   }
   for (const [id, view] of checkoutViews) box("checkout", id, view.group.position.x, view.group.position.z, 0.5, 0.4, 0.9);
+  if (deliveryCounter) box("market", "desk", deliveryCounter.position.x, deliveryCounter.position.z, 0.34, 0.24, 0.49);
   return out;
 }
 function samePick(a: Pick | null, b: Pick | null): boolean {

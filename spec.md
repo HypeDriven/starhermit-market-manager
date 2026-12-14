@@ -13,7 +13,7 @@ short, and spend the takings on staff, upgrades and new departments before closi
 | Genre | Single-player real-time management / tycoon puzzle |
 | Players | 1, plus asynchronous leaderboards |
 | Session | 2–8 minutes per shift (120–240 ticks at 500 ms) |
-| Platforms | StarHermit engine 1.55.0 script game (host API 1.55, `engine.minor=55`): played natively by the StarHermit client and in desktop and mobile browsers by the engine's web runtime; portrait and landscape |
+| Platforms | StarHermit engine 1.62.0 script game (host API 1.62, `engine.minor=62`): played natively by the StarHermit client and in desktop and mobile browsers by the engine's web runtime; portrait and landscape |
 | Rendering | `starhermit:scene` orthographic isometric market under a `starhermit:ui` shell; an action list of every market command is an equal keyboard / gamepad play path |
 | Content id | 40 journey stages, 4 lessons, 5 challenges, 3 practice paces, 1 daily |
 
@@ -21,8 +21,8 @@ short, and spend the takings on staff, upgrades and new departments before closi
 
 | Path | Contents |
 |---|---|
-| `starhermit.txt` | Manifest: name, owner, `server=score-script.js`, cover, `launch=index.html`, `engine.entry=native/main.ts`, `engine.version=1.55.0`, `engine.minor=55`, capabilities (platform, storage, clipboard), the seven actions with keys and gamepad defaults. |
-| `index.html`, `starhermit-files.json` | The engine's web loader (pins engine 1.55.0 on wiki.starhermit.com by hash) and the package's file index, both written by `npm run package` — never edited by hand. |
+| `starhermit.txt` | Manifest: name, owner, `server=score-script.js`, cover, `launch=index.html`, `engine.entry=native/main.ts`, `engine.version=1.62.0`, `engine.minor=62`, capabilities (platform, storage, clipboard), the seven actions with keys and gamepad defaults. |
+| `index.html`, `starhermit-files.json` | The engine's web loader (pins engine 1.62.0 on wiki.starhermit.com by hash) and the package's file index, both written by `npm run package` — never edited by hand. |
 | `native/main.ts` | Entry module: the screen state machine, rounds, the fixed-step 500 ms tick, commands, picks, tutorials, hints, undo, results and posting, settings, keyboard / gamepad actions, pointer and touch routing, lifecycle. |
 | `native/screens.ts` | Every screen, the header and footer, the HUD, drawers, action list, toasts and countdown on `starhermit:ui`; the content strings `src/ui.js` held (refusal reasons, mode cards, help cards, stage names). |
 | `native/render.ts` | The market on `starhermit:scene`: geometry, people, effects, camera framing, picking, colour-vision palettes, the per-tier look and post effects. |
@@ -542,9 +542,19 @@ The string tables include complete regional variants for `fr-BE`, `de-BE`, `en-S
 
 <!-- regional-localization:end -->
 
-## Engine 1.55.0
+## Market Day
 
-Browser play uses the StarHermit 1.55.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
+Market Day is an open mode in All modes. The shift runs through closing. To win, serve 16 guests and complete at least one delivery. Each shelf offers three prices. A value price attracts more shoppers to that shelf, while a premium price increases the sale amount and can cost the entire sale. On-floor restocks spend department reserves first and buy any shortfall at the current wholesale rate. Quotes rotate independently across departments every 18 seconds. Bulk purchases cost coins up front and supply six units to the department.
+
+Tap the market desk or its counter to see orders and entrance maintenance. A delivery draws its shopping list from department reserves. Pack it, then send the runner with at least four seconds left. The payout arrives on delivery. The reserve stock invested in already packed orders is spent even when that order expires. An entrance spill, trash, or dirty glass slows incoming shoppers until cleaned. Dairy fridges and deli freezers must be open for restocks. Stock begins spoiling after six seconds in an open fridge or nine in an open freezer, and closing the door halts spoilage. Cash clears immediately. A card payment requires authorization and confirmation. A checkout upgrade shortens authorization.
+
+Before opening, the floor plan offers two shelf layouts and two checkout placements within the same footprint. Hire Inez for extra reserve space, Leila to pack stocked orders, or Ren to close refrigerated doors. A department camera recovers missing merchandise. Buy dough and start a batch at the market desk. The four finished rolls go into bakery reserves. Regulars favor departments and wait longer in line. Completed and expired deliveries change the share of regulars who visit. The skills board unlocks flowers after a completed delivery and faster cashiers after serving at least 16 guests in one shift.
+
+Market Day has a fixed seed and uses the same replay and command validation as the other shifts. The market rules and score stay in this mode. Journey, Daily, Practice and Challenge retain their existing shelf and checkout rules.
+
+## Engine 1.62.0
+
+Browser play uses the StarHermit 1.62.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. The runtime provides Auto and Custom graphics, WebGPU timing for adaptive resolution, and steadier detection of older mobile GPUs. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
 
 The help screen replays through retained native UI while its contents, options, layout and key bindings are unchanged.
 
@@ -560,4 +570,4 @@ Higher graphics tiers use native per-object motion blur for moving pieces and ef
 
 On engine 1.53.0 and later, browser play through WebGL 2 compiles a frame's shader programs together and holds that frame until they are linked, blends skinned meshes in one pass, reuses the window pass's depth, and uses a hardware WebGL 2 context when WebGPU's adapter is software.
 
-On engine 1.55.0 (host API minor 55), slow devices get the engine's resolution and quality budget at the lowest graphics levels.
+On engine 1.62.0 (host API minor 62), slow devices get the engine's resolution and quality budget at the lowest graphics levels.

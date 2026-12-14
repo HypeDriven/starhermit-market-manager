@@ -47,14 +47,14 @@ import { frame } from "starhermit:engine";
 import { bindings, pointer, requestRebind } from "starhermit:input";
 import * as draw from "starhermit:draw";
 import * as ui from "starhermit:ui";
-import { Content, Rules, type Command, type Config, type State } from "./game.ts";
+import { Content, Market, Rules, type Checkout, type Command, type Config, type Display, type MarketRole, type State } from "./game.ts";
 import { N, S, T } from "./i18n.ts";
 import * as platform from "./platform.ts";
 import * as render from "./render.ts";
 import {
   app, applySettingsPatch, closeOverlay, copyInvite, doUndo, explain, hideContextPanel, hudRects, issueCommand, leaderboardLine, mirror,
   onBack, onModeChosen, onNext, onPlay, onReplayTutorials, onResultsModes, onRetry, onStageChosen, startShift, openOverlay, pauseGame, pickProxy,
-  quitRound, resumeGame, showHint, signIn, stageItems, toggleStaff, tutorialText, view, type Mode,
+  quitRound, resumeGame, showHint, signIn, stageItems, toggleFloorPlan, toggleMarketDesk, toggleStaff, tutorialText, view, type Mode,
 } from "./main.ts";
 
 // ------------------------------------------------------------------ content strings (src/ui.js)
@@ -77,6 +77,21 @@ export const REASON_TEXT: Record<string, string> = {
   "no-such-department": N("No such department"),
   "malformed-command": N("That action did not make sense"),
   "unknown-command": N("Unknown action"),
+  "cold-closed": N("Open the door to restock"),
+  "guest-walking": N("The next guest is walking to the checkout"),
+  "card-processing": N("The card is processing"),
+  "floor-clean": N("The entrance is clean"),
+  "no-order": N("There is no delivery order"),
+  "order-not-packed": N("Pack the order first"),
+  "order-in-progress": N("The order is already being prepared"),
+  "order-stock": N("Buy the missing stock from the shelves"),
+  "invalid-price": N("Choose an available price"),
+  "same-price": N("This is the current price"),
+  "not-cold": N("This shelf has no cold-storage door"),
+  "reserve-full": N("There is no room in storage"),
+  "baking": N("The oven is busy"),
+  "no-dough": N("Buy dough first"),
+  "already-installed": N("The department already has a camera"),
 };
 /** The reason's key (translated where drawn). */
 export function humanizeReason(reason: string | undefined): string {
@@ -85,6 +100,7 @@ export function humanizeReason(reason: string | undefined): string {
 const MODES: { id: Mode; name: string; blurb: string; duration: string; standing: "casual" | "ranked"; standingText: string }[] = [
   { id: "learn", name: N("Learn"), blurb: N("Four short lessons that teach one rule at a time by doing."), duration: N("2–4 min each"), standing: "casual", standingText: N("Practice · not ranked") },
   { id: "journey", name: N("Journey"), blurb: N("Forty authored stages, from first shift to market legend."), duration: N("3–8 min each"), standing: "casual", standingText: N("Progress saved locally") },
+  { id: "market", name: N("Market Day"), blurb: N("Set shelf prices, buy wholesale, and dispatch local orders."), duration: N("2 min"), standing: "casual", standingText: N("Casual · results stay on this device") },
   { id: "daily", name: N("Daily"), blurb: N("One shared market per UTC day. Same seed for everyone."), duration: N("~4 min"), standing: "ranked", standingText: N("Local board · personal best") },
   { id: "practice", name: N("Practice"), blurb: N("Pick a pace and play freely. Undo is allowed here."), duration: N("3–5 min"), standing: "casual", standingText: N("Not ranked · undo on") },
   { id: "challenge", name: N("Challenge"), blurb: N("Five constrained stages: move limits, speed, altered floors."), duration: N("2–6 min each"), standing: "casual", standingText: N("Progress saved locally") },
@@ -332,6 +348,7 @@ function goalSummary(goals: Config["goals"] | undefined): string {
   const parts: string[] = [];
   if (goals?.serve) parts.push(T("serve {n}", { n: goals.serve }));
   if (goals?.earn) parts.push(T("earn {n}", { n: goals.earn }));
+  if (goals?.deliver) parts.push(T("deliver {n}", { n: goals.deliver }));
   if (goals?.unlock) parts.push(T("unlock {n}", { n: goals.unlock }));
   return parts.length ? T("Goals: {list}", { list: parts.join(", ") }) : T("Open play");
 }
@@ -362,7 +379,7 @@ function stageScreen(w: number): void {
   flow("stages-nav", [{ id: "btn-stages-back", text: T("Back"), style: "btn-ghost", act: onBack }], w, 8, "start");
 }
 function modeLabel(mode: Mode): string {
-  const label = ({ learn: N("Lesson"), journey: N("Journey"), daily: N("Daily"), practice: N("Practice"), challenge: N("Challenge"), score: N("Score chase") } as Record<string, string>)[mode];
+  const label = ({ learn: N("Lesson"), journey: N("Journey"), daily: N("Daily"), practice: N("Practice"), challenge: N("Challenge"), score: N("Score chase"), market: N("Market Day") } as Record<string, string>)[mode];
   return label ? T(label) : mode;
 }
 function goalLinesFromConfig(config: Config): string[] {
@@ -370,6 +387,7 @@ function goalLinesFromConfig(config: Config): string[] {
   const lines: string[] = [];
   if (g.serve) lines.push(T("Serve {n} guests", { n: g.serve }));
   if (g.earn) lines.push(T("Earn {n} coins in sales", { n: g.earn }));
+  if (g.deliver) lines.push(g.deliver === 1 ? T("Deliver one local order") : T("Deliver {n} local orders", { n: g.deliver }));
   if (g.unlock) lines.push(T("Have {n} departments open", { n: g.unlock }));
   if (g.maxAngry !== undefined) lines.push(T("No more than {n} guests leave angry", { n: g.maxAngry }));
   return lines.length ? lines : [T("Play freely")];
@@ -383,6 +401,18 @@ function rulesSummary(config: Config): string {
   if (config.initialStocked === false) bits.push(T("shelves start empty"));
   return bits.length ? T("Special rules: {list}", { list: bits.join(" · ") }) : T("Standard rules");
 }
+function drawFloorPlan(map: string, width: number): void {
+  const rows = map.split("\n");
+  const size = Math.min(13, Math.floor(width / rows[0]!.length));
+  ui.widget("", { role: "none", size: { width: size * rows[0]!.length, height: size * rows.length }, draw: (r, ws) => {
+    const colors: Record<string, string> = { "#": "#bfa37e", ".": "#f8e5c3", E: "#538456", S: "#785b4c", C: "#b95749" };
+    rows.forEach((row, y) => [...row].forEach((tile, x) => {
+      if (tile === ".") return;
+      draw.roundRect(r.x + x * size, r.y + y * size, size - 1, size - 1, 1,
+        ws.highContrast ? ws.colors.text : colors[tile] ?? "#398779");
+    }));
+  } });
+}
 function setupScreen(w: number): void {
   const p = app.pending;
   if (!p || !p.config) return;
@@ -394,6 +424,27 @@ function setupScreen(w: number): void {
     ui.style(__l10nStyle("body")).label("•");
     para(t, w - 40, "body");
   }, { spacing: 8, padding: { start: 10 } })), { spacing: 4, width: w });
+  if (config.marketDay) {
+    para(T("Tap a shelf to change its price, buy reserve stock, or refill it. Lower prices draw more guests."), w, "body", "market-intro-shelves");
+    para(T("Use the market desk to pack and dispatch orders. At checkout, cash is immediate and cards take two presses."), w, "body", "market-intro-desk");
+    para(T("Play until closing"), w, "detail", "market-closing");
+    flow("market-start", [
+      { id: "btn-start", text: T("Start shift"), style: "btn-primary", act: startShift },
+      { id: "btn-setup-back", text: T("Back"), style: "btn-ghost", act: onBack },
+    ], w, 8, "start");
+    if (config.floorPlan) {
+      heading("h3", T("Floor plan"), w, "market-floor-plan");
+      drawFloorPlan(config.map, w);
+      flow("market-floor-plan-controls", [
+        { id: "market-aisles", text: T(config.floorPlan.wideAisles ? "Shelves in two rows" : "Shelves side by side"), act: () => toggleFloorPlan("wideAisles") },
+        { id: "market-checkouts", text: T(config.floorPlan.stockroomLanes ? "Checkouts by stockroom" : "Checkouts at center"), act: () => toggleFloorPlan("stockroomLanes") },
+      ], w, 8, "start");
+    }
+    heading("h3", T("Skills board"), w, "market-skills");
+    para(app.progress.market?.delivered ? T("Flowers unlocked") : T("Deliver an order to unlock flowers"), w, "detail", "market-skill-floral");
+    para((app.progress.market?.guests ?? 0) >= 16 ? T("Cashier training unlocked") : T("Serve 16 guests in one shift to train your cashier"), w, "detail", "market-skill-cashier");
+
+  }
   const facts: [string, string][] = [
     [T("Expected length"), T("Up to {time}", { time: ticksToClock(config.maxTicks) })],
     [T("Rules"), rulesSummary(config)],
@@ -469,6 +520,9 @@ function resultsScreen(w: number): void {
       ui.style(__l10nStyle("total-td")).id("results-total").label(String(r.score.total));
     }, { width: w, style: "score-foot", align: "center" });
   }, { spacing: 0, width: w });
+  if (st.market) {
+    para(T("Orders delivered {n} · expired {missed} · spoiled stock {spoiled}", { n: st.market.delivered, missed: st.market.missed, spoiled: st.market.spoiled }), w, "body", "market-results");
+  }
   const tb = r.score.tiebreak;
   para(T("Tiebreak: {goals} · {invalid} · {time} elapsed", {
     goals: tb.goalComplete ? T("goals met") : T("goals missed"),
@@ -586,11 +640,12 @@ function goalParts(state: State): string {
   const parts: string[] = [];
   if (g.serve) parts.push(T("serve {cur}/{max}", { cur: Math.min(state.stats.served, g.serve), max: g.serve }));
   if (g.earn) parts.push(T("earn {cur}/{max}", { cur: Math.min(state.stats.revenue, g.earn), max: g.earn }));
+  if (g.deliver && state.market) parts.push(T("deliver {cur}/{max}", { cur: Math.min(state.market.delivered, g.deliver), max: g.deliver }));
   if (g.unlock) { const have = state.departments.filter((d) => d.unlocked).length; parts.push(T("unlock {cur}/{max}", { cur: Math.min(have, g.unlock), max: g.unlock })); }
   if (g.maxAngry !== undefined) parts.push(T("angry {cur}/{max} max", { cur: state.stats.angry, max: g.maxAngry }));
   return parts.length ? T("Goals — {list}", { list: parts.join(" · ") }) : T("Free play");
 }
-type Icon = "undo" | "hint" | "staff" | "pause";
+type Icon = "undo" | "hint" | "staff" | "pause" | "desk";
 /** The old inline SVG icons, drawn: undo arrow, light bulb, two people, pause bars. */
 function drawIcon(kind: Icon, r: ui.Rect, color: string): void {
   const s = r.width / 24;
@@ -602,6 +657,10 @@ function drawIcon(kind: Icon, r: ui.Rect, color: string): void {
     draw.circle(X(12), Y(9), 6 * s, color);
     draw.rect(X(9), Y(12), 6 * s, 4 * s, color);
     draw.roundRect(X(9), Y(17), 6 * s, 3.5 * s, 1.5 * s, color);
+  } else if (kind === "desk") {
+    draw.roundRect(X(4), Y(7), 16 * s, 13 * s, 2 * s, color);
+    draw.roundRect(X(8), Y(3), 8 * s, 2 * s, s, color);
+    draw.rect(X(8), Y(11), 8 * s, 2 * s, "#fff8e9");
   } else if (kind === "staff") {
     draw.circle(X(9), Y(8), 3.2 * s, color);
     draw.polygon(arc(X(9), Y(19), 5.5 * s), color);
@@ -635,6 +694,7 @@ function hudButtons(): void {
   const r = app.round!;
   if (r.session.allowUndo) iconButton("btn-undo", T("Undo last action"), "undo", doUndo, !r.session.canUndo());
   iconButton("btn-hint", T("Show a hint"), "hint", showHint);
+  if (r.config.marketDay) iconButton("btn-market-desk", T("Market desk"), "desk", toggleMarketDesk);
   iconButton("btn-staff-toggle", T("Toggle staff panel"), "staff", toggleStaff);
   iconButton("btn-pause", T("Pause game"), "pause", () => pauseGame(true));
 }
@@ -673,7 +733,7 @@ function gameScreen(L: Layout): void {
       if (moves) ui.column("moves-chip", () => ui.style(__l10nStyle("chip-text")).id("hud-moves").label(moves), { style: "chip" });
     }, { spacing: 6 });
   };
-  const nButtons = r.session.allowUndo ? 4 : 3;
+  const nButtons = 3 + Number(r.session.allowUndo) + Number(!!st.market);
   if (L.phone) {
     // index.html @media (max-width: 700px) and (portrait): the objective on its own line, stats wrapping, buttons in a bottom bar.
     const w = L.lw - 2 * padX;
@@ -715,7 +775,10 @@ function gameScreen(L: Layout): void {
   // The HUD band's wash (index.html .hud-top background), under the HUD.
   draw.box(0, sa.top + L.top * L.sc, f.width, (hudBottom - L.top) * L.sc, "hud-band");
   // Tutorial banner directly under the HUD.
-  const tut = tutorialText();
+  const issue = st.market?.spill?.kind;
+  const deskNote = issue === "spill" ? N("Spill at the entrance") : issue === "trash" ? N("Trash at the entrance")
+    : issue === "glass" ? N("Dirty entrance glass") : st.market?.order ? N("Delivery order at the market desk") : null;
+  const tut = tutorialText() || deskNote;
   if (tut) {
     const bw = Math.min(600, L.lw - 24);
     const tb = ui.place("tutorial-banner", { anchor: "top", y: hudBottom + 4 }, () =>
@@ -740,6 +803,7 @@ function marketTargets(st: State): void {
       const dept = d && st.departments.find((x) => x.id === d.deptId);
       label = T("{dept} — shelf {n}", { dept: dept ? deptName(dept.name) : T("Shelf"), n: t.id.slice(1) });
     } else if (t.kind === "checkout") label = T("Checkout {n}", { n: t.id.slice(1) });
+    else if (t.kind === "market") label = T("Delivery counter");
     else { const dept = st.departments.find((x) => x.id === t.id); label = dept ? deptName(dept.name) : ""; }
     if (label && t.width > 2 && t.height > 2) ui.id(`target-${t.kind}-${t.id}`).target(label, { x: t.x, y: t.y, width: t.width, height: t.height });
   }
@@ -755,9 +819,10 @@ function drawers(L: Layout, hudBottom: number): void {
   const anchorTop = L.wide || L.short;
   const y = L.wide ? Math.max(hudBottom + 8, L.top + 110) : L.short ? L.top + 56 : 0;
   const yBottom = (L.phone ? 72 : 12) + (L.phone ? 0 : L.bottom);
-  const panel = (key: string, side: "start" | "end", build: () => void): void => {
+  const panel = (key: string, side: "start" | "end", build: () => void, footer?: () => void): void => {
     const h = lastSize.get(key) ?? 0;
-    const scroll = h > maxH;
+    const contentLimit = maxH - (footer ? 36 : 0);
+    const scroll = h > contentLimit;
     const anchor = anchorTop ? (side === "start" ? "top-start" : "top-end") : (side === "start" ? "bottom-start" : "bottom-end");
     const rr = ui.place(key, { anchor, x: 12, y: anchorTop ? y : yBottom }, () => {
       ui.column(`${key}-box`, () => {
@@ -765,8 +830,9 @@ function drawers(L: Layout, hudBottom: number): void {
           const c = ui.column(`${key}-in`, build, { spacing: 6, width: inner - (scroll ? 14 : 0) });
           lastSize.set(key, c.height / L.sc + 34);
         };
-        if (scroll) ui.scrollArea(`${key}-scroll`, { width: inner, height: maxH - 34 }, body);
+        if (scroll) ui.scrollArea(`${key}-scroll`, { width: inner, height: contentLimit - 34 }, body);
         else body();
+        footer?.();
       }, { style: "drawer", width: w, spacing: 0 });
     });
     rect(rr);
@@ -774,6 +840,9 @@ function drawers(L: Layout, hudBottom: number): void {
   const cmdButton = (id: string, label: string, cmd: Command): void => {
     const v = explain(cmd);
     button({ id, text: label, act: () => issueCommand(cmd), disabled: !v.ok, reason: v.ok ? undefined : T(humanizeReason(v.reason)) }, inner);
+  };
+  const closeDrawer = (): void => {
+    button({ id: "ctx-close", text: T("Close"), style: "btn-ghost", act: () => { hideContextPanel(); pickProxy(null); } }, null);
   };
   if (app.staffOpen) {
     panel("staff-panel", left ? "end" : "start", () => {
@@ -784,9 +853,17 @@ function drawers(L: Layout, hudBottom: number): void {
       ];
       for (const ro of roles) {
         const s = st.staff[ro.role];
-        para(`${T(ro.name)} — ${s.hired ? T("on shift") : T("hire for {n}", { n: s.cost })}`, inner, "detail-strong", `staff-${ro.role}`);
+        const name = st.market ? T("{name} · {role}", { name: ro.role === "stocker" ? "Maya" : "Theo", role: T(ro.name) }) : T(ro.name);
+        para(`${name} — ${s.hired ? T("on shift") : T("hire for {n}", { n: s.cost })}`, inner, "detail-strong", `staff-${ro.role}`);
         para(T(ro.does), inner, "hint-text", `staff-${ro.role}-does`);
         if (!s.hired) cmdButton(`hire-${ro.role}`, T(ro.hire, { n: s.cost }), { type: "hire", role: ro.role });
+      }
+      if (st.market) for (const [role, job] of Object.entries(MARKET_JOBS)) {
+        const hire = Market.MARKET_ROLES[role as MarketRole];
+        para(T("{name} · {role}", { name: hire.name, role: T(job.label) }), inner, "detail-strong", `staff-${role}`);
+        para(T(job.does), inner, "hint-text", `staff-${role}-does`);
+        if (st.market.team[role as MarketRole]) para(T("on shift"), inner, "detail");
+        else cmdButton(`hire-${role}`, T("Hire {name} ({cost} coins)", { name: hire.name, cost: hire.cost }), { type: "hire-market", role });
       }
     });
   }
@@ -800,15 +877,49 @@ function drawers(L: Layout, hudBottom: number): void {
         const dept = st.departments.find((x) => x.id === d.deptId);
         heading("drawer-h", T("{dept} — shelf {n}", { dept: dept ? deptName(dept.name) : T("Shelf"), n: d.id.slice(1) }), inner, "context-h");
         para(T("Stock {stock}/{cap} · sells for {price} · level {level}", { stock: d.stock, cap: d.capacity, price: d.price, level: d.level }), inner, "detail", "context-detail");
-        cmdButton("ctx-restock", T("Restock (cost {n})", { n: Rules.restockCost(d) }), { type: "restock", displayId: d.id });
+        cmdButton("ctx-restock", T("Restock (cost {n})", { n: Rules.restockCost(d, st) }), { type: "restock", displayId: d.id });
+        if (st.market) {
+          const quote = Rules.supplierQuote(st, d);
+          para(T("Reserve {n} · wholesale {cost}/unit · changes in {time}", { n: dept?.reserve ?? 0, cost: quote.unit, time: ticksToClock(quote.ticks) }), inner, "detail", "context-supplier");
+          if (quote.special) para(T("Supplier special"), inner, "badge-won", "context-special");
+          if (dept?.camera) para(T("Camera installed"), inner, "badge-won", "context-camera");
+          if (d.cold) {
+            const closed = d.cold === "freezer" ? N("Freezer closed") : N("Fridge closed");
+            para(T(d.doorSince === null ? closed : N("Door open · close it to prevent spoilage")), inner, "hint-text", "context-cold");
+          }
+          for (const action of shelfMarketActions(st, d)) cmdButton(`ctx-${action.key}`, action.label, action.cmd);
+        }
         cmdButton("ctx-upgrade", d.level >= 3 ? T("Upgrade (max level)") : T("Upgrade (cost {n})", { n: Rules.upgradeCost(st, "display", d) }), { type: "upgrade", targetKind: "display", targetId: d.id });
       } else if (pick.kind === "checkout") {
         const c = st.checkouts.find((x) => x.id === pick.id);
         if (!c) { ok = false; return; }
         heading("drawer-h", T("Checkout {n}", { n: c.id.slice(1) }), inner, "context-h");
         para(T("{n} waiting · level {level}", { n: c.queue.length, level: c.level }), inner, "detail", "context-detail");
-        cmdButton("ctx-serve", T("Serve next guest ({n} waiting)", { n: c.queue.length }), { type: "serve", checkoutId: c.id });
+        const head = st.customers.find((customer) => customer.id === c.queue[0]);
+        if (head?.favorite) {
+          const favorite = st.departments.find((dept) => dept.id === head.favorite);
+          if (favorite) para(T("Regular · prefers {dept}", { dept: deptName(favorite.name) }), inner, "detail", "context-regular");
+        }
+        cmdButton("ctx-serve", serveLabel(st, c) ?? T("Serve next guest ({n} waiting)", { n: c.queue.length }), { type: "serve", checkoutId: c.id });
         cmdButton("ctx-upgrade", c.level >= 3 ? T("Upgrade (max level)") : T("Upgrade (cost {n})", { n: Rules.upgradeCost(st, "checkout", c) }), { type: "upgrade", targetKind: "checkout", targetId: c.id });
+      } else if (pick.kind === "market" && st.market) {
+        heading("drawer-h", T("Market desk"), inner, "context-h");
+        const order = st.market.order;
+        if (order) {
+          para(T("Delivery · {n} coins · due in {time}", { n: order.payout, time: ticksToClock(order.deadline - st.tick) }), inner, "detail", "order-due");
+          if (order.phase === "waiting") for (const line of order.lines) {
+            const dept = st.departments.find((d) => d.id === line.deptId)!;
+            para(T("{dept} · {need} needed · {have} in reserve", { dept: deptName(dept.name), need: line.units, have: dept.reserve ?? 0 }), inner, "detail", `order-${line.deptId}`);
+          }
+          if (order.phase === "out") para(T("Runner arrives in {time}", { time: ticksToClock((order.arrival ?? st.tick) - st.tick) }), inner, "detail", "order-runner");
+        } else para(T("Waiting for a delivery order"), inner, "detail", "order-empty");
+        para(T("Reputation {n} · missing {lost} · recovered {recovered}", { n: st.market.reputation, lost: st.market.lost, recovered: st.market.recovered }), inner, "detail", "market-reputation");
+        para(T("Bakery prep · dough {n}", { n: st.market.dough }), inner, "detail", "market-dough");
+        if (st.market.bakeAt !== null) {
+          const waitingSpace = st.market.bakeAt <= st.tick;
+          para(waitingSpace ? T("Rolls ready · make room in reserve") : T("Rolls ready in {time}", { time: ticksToClock(st.market.bakeAt - st.tick) }), inner, "detail", "market-bake-at");
+        }
+        for (const action of deskActions(st)) cmdButton(`ctx-${action.key}`, action.label, action.cmd);
       } else if (pick.kind === "department") {
         const dept = st.departments.find((x) => x.id === pick.id);
         if (!dept) { ok = false; return; }
@@ -816,21 +927,71 @@ function drawers(L: Layout, hudBottom: number): void {
         para(dept.unlocked ? T("Open for business") : T("Locked — shelves are greyed out"), inner, "detail", "context-detail");
         if (!dept.unlocked) cmdButton("ctx-unlock", T("Unlock (cost {n})", { n: dept.unlockCost }), { type: "unlock", deptId: dept.id });
       }
-      button({ id: "ctx-close", text: T("Close"), style: "btn-ghost", act: () => { hideContextPanel(); pickProxy(null); } }, null);
-    });
+      if (!st.market) closeDrawer();
+    }, st.market ? closeDrawer : undefined);
     if (!ok) hideContextPanel();
   }
 }
 
-interface MirrorEntry { key: string; cmd: Command; pick: { kind: string; id: string }; label: string }
+const MARKET_JOBS = {
+  keeper: { label: N("Storage clerk"), does: N("Adds six reserve spaces in each department.") },
+  clerk: { label: N("Order packer"), does: N("Packs any order when stock is ready.") },
+  technician: { label: N("Technician"), does: N("Closes cold-storage doors before stock spoils.") },
+};
+interface MarketAction { key: string; cmd: Command; label: string }
+function shelfMarketActions(state: State, d: Display): MarketAction[] {
+  const quote = Rules.supplierQuote(state, d);
+  const reference = d.referencePrice ?? d.price;
+  const actions: MarketAction[] = [
+    { key: "buy-stock", cmd: { type: "buy-stock", displayId: d.id }, label: T("Buy {n} for {cost}", { n: quote.units, cost: quote.units * quote.unit }) },
+    { key: "price-low", cmd: { type: "set-price", displayId: d.id, price: reference - 2 }, label: T("Value price · {n}", { n: reference - 2 }) },
+    { key: "price-normal", cmd: { type: "set-price", displayId: d.id, price: reference }, label: T("Standard price · {n}", { n: reference }) },
+    { key: "price-high", cmd: { type: "set-price", displayId: d.id, price: reference + 2 }, label: T("Premium price · {n}", { n: reference + 2 }) },
+  ];
+  if (d.cold) {
+    const open = d.cold === "freezer" ? N("Open freezer") : N("Open fridge");
+    const close = d.cold === "freezer" ? N("Close freezer") : N("Close fridge");
+    actions.unshift({ key: "toggle-cold", cmd: { type: "toggle-cold", displayId: d.id }, label: T(d.doorSince === null ? open : close) });
+  }
+  if (!state.departments.find((dept) => dept.id === d.deptId)?.camera) {
+    actions.push({ key: "install-camera", cmd: { type: "install-camera", displayId: d.id }, label: T("Install camera ({n} coins)", { n: Market.CAMERA_COST }) });
+  }
+  return actions;
+}
+function deskActions(state: State): MarketAction[] {
+  const order = state.market?.order;
+  const actions: MarketAction[] = [];
+  if (order?.phase === "waiting") actions.push({ key: "pack-order", cmd: { type: "pack-order" }, label: T("Pack order") });
+  if (order?.phase === "packed") actions.push({ key: "dispatch-order", cmd: { type: "dispatch-order" }, label: T("Send runner") });
+  const issue = state.market?.spill?.kind;
+  if (issue) {
+    const label = issue === "trash" ? N("Pick up entrance trash") : issue === "glass" ? N("Wipe entrance glass") : N("Clean entrance spill");
+    actions.push({ key: "clean-floor", cmd: { type: "clean-floor" }, label: T(label) });
+  }
+  actions.push(
+    { key: "buy-dough", cmd: { type: "buy-dough" }, label: T("Buy dough ({n} coins)", { n: Market.DOUGH_COST }) },
+    { key: "bake-rolls", cmd: { type: "bake-rolls" }, label: T("Bake four rolls") },
+  );
+  return actions;
+}
+function serveLabel(state: State, checkout: Checkout): string | null {
+  if (!state.market || !checkout.queue.length) return null;
+  const head = state.customers.find((customer) => customer.id === checkout.queue[0]);
+  if (head?.payment === "cash") return T("Take cash");
+  if (head?.cardReadyAt === undefined) return T("Start card payment");
+  if (head.cardReadyAt > state.tick) return T("Authorizing card");
+  return T("Complete card payment");
+}
+interface MirrorEntry { key: string; cmd: Command; pick: { kind: string; id: string } | null; label: string }
 /** ui.js updateBoardMirror: every market action as a button, in the old order. */
 function mirrorEntries(state: State): MirrorEntry[] {
   const out: MirrorEntry[] = [];
   const dn = (id: string): string => { const d = state.departments.find((x) => x.id === id); return d ? deptName(d.name) : ""; };
   for (const d of state.displays) out.push({ key: `restock-${d.id}`, cmd: { type: "restock", displayId: d.id }, pick: { kind: "display", id: d.id },
-    label: T("Restock {dept} shelf {n} — {stock}/{cap} stocked, cost {cost}", { dept: dn(d.deptId), n: d.id.slice(1), stock: d.stock, cap: d.capacity, cost: Rules.restockCost(d) }) });
+    label: T("Restock {dept} shelf {n} — {stock}/{cap} stocked, cost {cost}", { dept: dn(d.deptId), n: d.id.slice(1), stock: d.stock, cap: d.capacity, cost: Rules.restockCost(d, state) }) });
   for (const c of state.checkouts) out.push({ key: `serve-${c.id}`, cmd: { type: "serve", checkoutId: c.id }, pick: { kind: "checkout", id: c.id },
-    label: T("Serve checkout {n} — {waiting} waiting", { n: c.id.slice(1), waiting: c.queue.length }) });
+    label: state.market ? T("Checkout {n} · {action}", { n: c.id.slice(1), action: serveLabel(state, c) ?? T("No one is waiting there") })
+      : T("Serve checkout {n} — {waiting} waiting", { n: c.id.slice(1), waiting: c.queue.length }) });
   // Upgrades are core actions: keyboard-only players reach them here.
   for (const d of state.displays) out.push({ key: `upgrade-${d.id}`, cmd: { type: "upgrade", targetKind: "display", targetId: d.id }, pick: { kind: "display", id: d.id },
     label: d.level >= 3 ? T("Upgrade {dept} shelf {n} — level {level} (max)", { dept: dn(d.deptId), n: d.id.slice(1), level: d.level })
@@ -842,6 +1003,19 @@ function mirrorEntries(state: State): MirrorEntry[] {
     if (dept.unlocked) continue;
     out.push({ key: `unlock-${dept.id}`, cmd: { type: "unlock", deptId: dept.id }, pick: { kind: "department", id: dept.id },
       label: T("Unlock {dept} — cost {cost}", { dept: deptName(dept.name), cost: dept.unlockCost }) });
+  }
+  if (state.market) {
+    for (const d of state.displays) for (const action of shelfMarketActions(state, d)) {
+      out.push({ key: `${action.key}-${d.id}`, cmd: action.cmd, pick: { kind: "display", id: d.id },
+        label: T("{dept} shelf {n} · {action}", { dept: dn(d.deptId), n: d.id.slice(1), action: action.label }) });
+    }
+    for (const action of deskActions(state)) out.push({ ...action, pick: null });
+    for (const [role, info] of Object.entries(Market.MARKET_ROLES)) {
+      if (!state.market.team[role as MarketRole]) out.push({
+        key: `hire-${role}`, cmd: { type: "hire-market", role }, pick: null,
+        label: T("Hire {name} ({cost} coins)", { name: info.name, cost: info.cost }),
+      });
+    }
   }
   return out;
 }

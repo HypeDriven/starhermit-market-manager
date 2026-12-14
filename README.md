@@ -49,3 +49,5 @@ Learn (4 interactive lessons) · Journey (40 authored stages with mastery
 gates) · Daily (one shared UTC seed) · Practice (3 difficulties, undo) ·
 Challenge (move limits, speed, altered layouts) · Score chase (local and
 platform boards).
+
+**Market Day** is available from **All modes**. Adjust shelf prices, buy wholesale reserves, and send a local order while keeping the checkouts moving until closing.

@@ -3,6 +3,9 @@
 // All mutations happen through validated commands or the fixed step() tick.
 
 import { createRng, hashState, stableStringify } from './rng.js';
+import { startMarket, supplierQuote, stockPurchase, pickMarketDisplay, marketCommandReason, applyMarketAction, tickMarket, isMarketCommand, MARKET_ROLES } from './market.js';
+
+export { supplierQuote };
 
 export const RULES_VERSION = 1;
 export const TICK_MS = 500; // presentation pacing only; logic is per-tick
@@ -15,6 +18,12 @@ export const COMMANDS = {
   HIRE: 'hire',
   UPGRADE: 'upgrade',
   UNLOCK: 'unlock',
+  SET_PRICE: 'set-price',
+  BUY_STOCK: 'buy-stock',
+  TOGGLE_COLD: 'toggle-cold',
+  PACK_ORDER: 'pack-order',
+  DISPATCH_ORDER: 'dispatch-order',
+  CLEAN_FLOOR: 'clean-floor',
 };
 
 export const PHASE = { ACTIVE: 'active', WON: 'won', LOST: 'lost' };
@@ -121,6 +130,10 @@ export function createGame(config) {
     },
   };
   if (!state.config.initialStocked) for (const d of state.displays) d.stock = 0;
+  if (config.marketDay) {
+    const counter = stockroom ? { x: stockroom.x + 1, y: stockroom.y } : entrance;
+    startMarket(state, [counter, ...(findPath(state, counter, entrance) ?? [])]);
+  }
   return state;
 }
 
@@ -225,7 +238,8 @@ export function validateCommand(state, cmd) {
       const dept = departmentById(state, d.deptId);
       if (!dept.unlocked) return { ok: false, reason: 'department-locked' };
       if (d.stock >= d.capacity) return { ok: false, reason: 'display-full' };
-      const cost = restockCost(d);
+      if (d.cold && d.doorSince === null) return { ok: false, reason: 'cold-closed' };
+      const cost = restockCost(d, state);
       if (state.money < cost) return { ok: false, reason: 'not-enough-money' };
       return { ok: true };
     }
@@ -234,6 +248,11 @@ export function validateCommand(state, cmd) {
       const c = checkoutById(state, cmd.checkoutId);
       if (!c) return { ok: false, reason: 'no-such-checkout' };
       if (!c.queue.length) return { ok: false, reason: 'queue-empty' };
+      if (state.market) {
+        const head = state.customers.find((customer) => customer.id === c.queue[0]);
+        if (head?.status !== 'queued') return { ok: false, reason: 'guest-walking' };
+        if (head.cardReadyAt > state.tick) return { ok: false, reason: 'card-processing' };
+      }
       return { ok: true };
     }
     case COMMANDS.HIRE: {
@@ -269,12 +288,25 @@ export function validateCommand(state, cmd) {
       if (state.money < dept.unlockCost) return { ok: false, reason: 'not-enough-money' };
       return { ok: true };
     }
-    default:
-      return { ok: false, reason: 'unknown-command' };
+    case COMMANDS.SET_PRICE:
+    case COMMANDS.BUY_STOCK:
+    case COMMANDS.TOGGLE_COLD:
+    case COMMANDS.PACK_ORDER:
+    case COMMANDS.DISPATCH_ORDER:
+    case COMMANDS.CLEAN_FLOOR: {
+      const reason = marketCommandReason(state, cmd, displayById(state, cmd.displayId));
+      return reason ? { ok: false, reason } : { ok: true };
+    }
+    default: {
+      if (!isMarketCommand(cmd.type)) return { ok: false, reason: 'unknown-command' };
+      const reason = marketCommandReason(state, cmd, displayById(state, cmd.displayId));
+      return reason ? { ok: false, reason } : { ok: true };
+    }
   }
 }
 
-export function restockCost(display) {
+export function restockCost(display, state) {
+  if (state?.market) return stockPurchase(state, display).cost;
   return (display.capacity - display.stock) * display.unitCost;
 }
 
@@ -297,6 +329,18 @@ export function legalActions(state) {
   for (const d of state.displays) push({ type: COMMANDS.UPGRADE, targetKind: 'display', targetId: d.id }, 'upgrade');
   for (const c of state.checkouts) push({ type: COMMANDS.UPGRADE, targetKind: 'checkout', targetId: c.id }, 'upgrade');
   for (const dept of state.departments) push({ type: COMMANDS.UNLOCK, deptId: dept.id }, 'unlock');
+  if (state.market) {
+    for (const d of state.displays) {
+      for (const price of [d.referencePrice - 2, d.referencePrice, d.referencePrice + 2]) {
+        push({ type: COMMANDS.SET_PRICE, displayId: d.id, price }, 'set-price');
+      }
+      push({ type: COMMANDS.BUY_STOCK, displayId: d.id }, 'buy-stock');
+      if (d.cold) push({ type: COMMANDS.TOGGLE_COLD, displayId: d.id }, 'toggle-cold');
+      push({ type: 'install-camera', displayId: d.id }, 'install-camera');
+    }
+    for (const type of [COMMANDS.PACK_ORDER, COMMANDS.DISPATCH_ORDER, COMMANDS.CLEAN_FLOOR, 'buy-dough', 'bake-rolls']) push({ type }, type);
+    for (const role of Object.keys(MARKET_ROLES)) push({ type: 'hire-market', role }, 'hire-market');
+  }
   return out;
 }
 
@@ -332,11 +376,7 @@ export function applyCommand(state, cmd) {
   switch (cmd.type) {
     case COMMANDS.RESTOCK: {
       const d = displayById(next, cmd.displayId);
-      const cost = restockCost(d);
-      next.money -= cost;
-      next.stats.restockSpend += cost;
-      d.stock = d.capacity;
-      events.push({ kind: 'restock', displayId: d.id, cost });
+      refill(next, d, events);
       break;
     }
     case COMMANDS.SERVE: {
@@ -360,7 +400,7 @@ export function applyCommand(state, cmd) {
       target.level += 1;
       if (cmd.targetKind === 'display') {
         target.capacity += 2;
-        target.price += 1;
+        if (!next.market) target.price += 1;
         // new shelf space arrives empty; existing stock is kept
       }
       events.push({ kind: 'upgrade', targetKind: cmd.targetKind, targetId: target.id, level: target.level, cost });
@@ -376,6 +416,8 @@ export function applyCommand(state, cmd) {
       events.push({ kind: 'unlock', deptId: dept.id, cost: dept.unlockCost });
       break;
     }
+    default:
+      applyMarketAction(next, cmd, displayById(next, cmd.displayId), events);
   }
 
   checkTerminal(next, events);
@@ -401,6 +443,8 @@ export function step(state) {
 
   const rng = createRng(1);
   rng.state = next.rngState;
+
+  if (next.market) tickMarket(next, events);
 
   // 1. Spawn customers
   next.spawnTimer -= 1;
@@ -440,13 +484,16 @@ function spawnCustomer(state, rng, events) {
   if (!candidates.length) return;
   const stocked = candidates.filter((d) => d.stock > 0);
   const pool = stocked.length ? stocked : candidates;
-  const target = rng.pick(pool);
+  const regular = state.market && rng.int(0, 7) < 3 + state.market.reputation;
+  const favorite = regular ? rng.pick(candidates).deptId : null;
+  const target = state.market ? pickMarketDisplay(pool, rng, favorite) : rng.pick(pool);
+  if (state.market && target.price > target.referencePrice && rng.int(0, regular ? 7 : 3) === 0) return;
   const stand = serviceTile(state, target.x, target.y);
   if (!stand) return;
   const path = findPath(state, state.entrance, stand);
   if (!path) return;
   const id = 'g' + state.nextCustomerId++;
-  const patienceMax = state.config.patience;
+  const patienceMax = state.config.patience + (regular ? 4 : 0);
   state.customers.push({
     id,
     x: state.entrance.x,
@@ -461,6 +508,7 @@ function spawnCustomer(state, rng, events) {
     patience: patienceMax,
     patienceMax,
     carry: 0,
+    ...(state.market ? { payment: (state.nextCustomerId % 2) ? 'card' : 'cash', favorite } : {}),
   });
   state.stats.spawned += 1;
   events.push({ kind: 'spawn', customerId: id, x: state.entrance.x, y: state.entrance.y });
@@ -471,6 +519,12 @@ function stepCustomer(state, cust, rng, events) {
     case 'to-display':
     case 'to-checkout':
     case 'leaving': {
+      const spill = state.market?.spill;
+      if (spill && cust.status !== 'leaving' && cust.x === spill.x && cust.y === spill.y && !cust.delayedBySpill) {
+        cust.delayedBySpill = true;
+        cust.spillClearAt = state.tick + 3;
+      }
+      if (spill && cust.spillClearAt > state.tick) break;
       if (cust.pathIndex < cust.path.length) {
         const stepTo = cust.path[cust.pathIndex++];
         cust.x = stepTo.x;
@@ -555,14 +609,29 @@ export function queueSlot(state, checkout, index) {
 
 function serveFront(state, checkout, events) {
   if (!checkout.queue.length) return;
-  const custId = checkout.queue.shift();
+  const custId = checkout.queue[0];
   const cust = state.customers.find((c) => c.id === custId);
+  if (state.market && cust?.payment === 'card' && cust.cardReadyAt === undefined) {
+    cust.cardReadyAt = state.tick + Math.max(1, 4 - checkout.level);
+    events.push({ kind: 'card-start', checkoutId: checkout.id });
+    return;
+  }
+  checkout.queue.shift();
   if (!cust) return;
   state.money += cust.carry;
   state.stats.revenue += cust.carry;
   state.stats.served += 1;
-  events.push({ kind: 'served', customerId: cust.id, checkoutId: checkout.id, amount: cust.carry });
+  events.push({ kind: 'served', customerId: cust.id, checkoutId: checkout.id, amount: cust.carry, ...(cust.payment ? { payment: cust.payment } : {}) });
   sendHome(state, cust);
+}
+
+function refill(state, display, events, by) {
+  const purchase = state.market ? stockPurchase(state, display) : { units: 0, cost: restockCost(display) };
+  if (purchase.units) departmentById(state, display.deptId).reserve -= purchase.units;
+  state.money -= purchase.cost;
+  state.stats.restockSpend += purchase.cost;
+  display.stock = display.capacity;
+  events.push({ kind: 'restock', displayId: display.id, cost: purchase.cost, ...(by ? { by } : {}) });
 }
 
 function autoRestock(state, events) {
@@ -570,23 +639,18 @@ function autoRestock(state, events) {
   let best = null;
   for (const d of state.displays) {
     if (!departmentById(state, d.deptId).unlocked) continue;
-    if (d.stock >= d.capacity) continue;
-    if (state.money < restockCost(d)) continue;
+    if (d.stock >= d.capacity || (d.cold && d.doorSince === null)) continue;
+    if (state.money < restockCost(d, state)) continue;
     if (!best || d.stock / d.capacity < best.stock / best.capacity) best = d;
   }
-  if (best) {
-    const cost = restockCost(best);
-    state.money -= cost;
-    state.stats.restockSpend += cost;
-    best.stock = best.capacity;
-    events.push({ kind: 'restock', displayId: best.id, cost, by: 'stocker' });
-  }
+  if (best) refill(state, best, events, 'stocker');
 }
 
 function autoServe(state, events) {
   let best = null;
   for (const c of state.checkouts) {
     if (!c.queue.length) continue;
+    if (state.market && !validateCommand(state, { type: COMMANDS.SERVE, checkoutId: c.id }).ok) continue;
     if (!best || c.queue.length > best.queue.length) best = c;
   }
   if (best) {
@@ -604,6 +668,7 @@ function goalsMet(state) {
   const g = state.config.goals;
   if (g.serve && state.stats.served < g.serve) return false;
   if (g.earn && state.stats.revenue < g.earn) return false;
+  if (g.deliver && (state.market?.delivered ?? 0) < g.deliver) return false;
   if (g.unlock && state.departments.filter((d) => d.unlocked).length < g.unlock) return false;
   if (g.maxAngry !== undefined && state.stats.angry > g.maxAngry) return false;
   return true;
@@ -611,7 +676,7 @@ function goalsMet(state) {
 
 function checkTerminal(state, events) {
   if (state.phase !== PHASE.ACTIVE) return;
-  if (goalsMet(state)) {
+  if (!state.market && goalsMet(state)) {
     state.phase = PHASE.WON;
     state.terminalReason = 'goal-complete';
     events.push({ kind: 'terminal', result: 'won', reason: state.terminalReason });

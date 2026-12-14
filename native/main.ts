@@ -27,7 +27,7 @@ import { onAction, onPointerButton, onPointerMove, onTouch, onWheel, primaryPoin
 import * as ui from "starhermit:ui";
 import { onSessionEnded, requestSignIn } from "starhermit:platform";
 import {
-  Content, Rules, Sess, Store, type Achievement, type Action, type Command, type Config, type GameEvent, type LocalEntry, type Progress,
+  Content, Rules, Sess, Store, type Achievement, type Action, type Command, type Config, type FloorPlan, type GameEvent, type LocalEntry, type Progress,
   type Score, type Session, type Settings,
 } from "./game.ts";
 import * as audio from "./audio.ts";
@@ -39,7 +39,7 @@ import { drawScreens, humanizeReason, pointerOnHud } from "./screens.ts";
 import { applyTokens, initStyles } from "./style.ts";
 
 export type Screen = "title" | "mode-select" | "stage-select" | "setup" | "game" | "pause" | "results" | "help" | "settings";
-export type Mode = "learn" | "journey" | "daily" | "practice" | "challenge" | "score";
+export type Mode = "learn" | "journey" | "daily" | "practice" | "challenge" | "score" | "market";
 export interface StageItem { id: string; name: string; blurb: string | null; goals: Config["goals"]; par?: { ticks: number }; won: boolean; best: number | null; locked: boolean }
 export interface Pending { mode: Mode; id?: string; config?: Config; fromStageSelect?: boolean; items?: StageItem[] }
 export interface Results {
@@ -120,6 +120,7 @@ export function onPlay(): void {
 export function onModeChosen(mode: Mode | null): void {
   if (mode == null) { app.pending = null; show("mode-select", "mode-learn"); return; }
   if (mode === "daily") { prepareStage("daily", Content.dailyDateUtc(new Date(platform.nowMs())), false); return; }
+  if (mode === "market") { prepareStage("market", "market-day", false); return; }
   showStageSelectFor(mode);
 }
 function showStageSelectFor(mode: Mode): void {
@@ -166,7 +167,17 @@ function buildConfig(mode: Mode, id: string): Config | undefined {
   if (mode === "challenge") return Content.challengeStages().find((c) => c.id === id);
   if (mode === "practice") return Content.practiceConfig(id);
   if (mode === "daily") return Content.dailyConfig(id);
+  if (mode === "market" && id === "market-day") return marketConfig();
   throw new Error(`unknown mode ${String(mode)}`);
+}
+function marketConfig(plan: FloorPlan = { wideAisles: false, stockroomLanes: false }): Config {
+  const progress = app.progress.market;
+  return Content.marketDayConfig({ ...plan, floral: progress?.delivered === true, trained: (progress?.guests ?? 0) >= 16 });
+}
+export function toggleFloorPlan(kind: keyof FloorPlan): void {
+  const plan = app.pending?.config?.floorPlan;
+  if (!plan || !app.pending) return;
+  app.pending.config = marketConfig({ ...plan, [kind]: !plan[kind] });
 }
 function prepareStage(mode: Mode, id: string, fromStageSelect: boolean): void {
   const config = buildConfig(mode, id);
@@ -271,6 +282,7 @@ function tick(): void {
 function afterTick(events: GameEvent[]): void {
   if (!app.round) return;
   render.syncState(app.round.session.state, events);
+  playMarketNotices(events);
   audio.mapEvents(events);
   if (app.active) audio.startMusic(musicIntensity());
   for (const ev of events) {
@@ -305,11 +317,26 @@ export function issueCommand(cmd: Command): void {
   }
   audio.uiClick();
   buzz(10);
+  playMarketNotices(res.events);
   audio.mapEvents(res.events);
   if (app.round) render.syncState(session.state, res.events);
   clearHint();
   tutorialCheck(cmd);
 }
+function playMarketNotices(events: readonly { kind: string; amount?: number }[]): void {
+  for (const event of events) {
+    if (event.kind === "order-arrived") toast([N("New delivery order at the market desk")]);
+    else if (event.kind === "delivered") toast([N("Order delivered · +{n} coins"), { n: event.amount ?? 0 }], "good");
+    else if (event.kind === "order-expired") toast([N("Delivery order expired")], "bad");
+    else if (event.kind === "spill") toast([N("Spill at the entrance")]);
+    else if (event.kind === "trash") toast([N("Trash at the entrance")]);
+    else if (event.kind === "glass") toast([N("Dirty entrance glass")]);
+    else if (event.kind === "rolls-ready") toast([N("Fresh rolls in reserve")], "good");
+    else if (event.kind === "stock-recovered") toast([N("Camera recovered one item")], "good");
+    else if (event.kind === "stock-missing") toast([N("An item went missing")], "bad");
+  }
+}
+
 /** Cached verdicts for this state (the buttons ask every frame). */
 let verdictState: unknown = null;
 const verdicts = new Map<string, { ok: boolean; reason?: string }>();
@@ -329,13 +356,18 @@ function onPick(pick: render.Pick | null): void {
   if (!pick || pick.kind === "floor") { hideContextPanel(); return; }
   const config = app.round.config;
   if (pick.kind === "display") {
+    if (config.marketDay) { app.staffOpen = false; app.pick = pick; return; }
     const cmd = { type: "restock", displayId: pick.id };
     if (config.allowed.restock && explain(cmd).ok) issueCommand(cmd);
     else app.pick = pick;
   } else if (pick.kind === "checkout") {
+    if (config.marketDay) { app.staffOpen = false; app.pick = pick; return; }
     const cmd = { type: "serve", checkoutId: pick.id };
     if (explain(cmd).ok) issueCommand(cmd);
     else app.pick = pick;
+  } else if (pick.kind === "market") {
+    app.staffOpen = false;
+    app.pick = pick;
   } else if (pick.kind === "department") {
     const dept = app.round.session.state.departments.find((d) => d.id === pick.id);
     const cmd = { type: "unlock", deptId: pick.id };
@@ -389,7 +421,7 @@ export function showHint(): void {
   if (!app.round || !playing()) return;
   const legal = app.round.session.legalActions();
   if (!legal.length) { announce([N("No actions available right now")]); return; }
-  const order = ["serve", "restock", "unlock", "hire", "upgrade"];
+  const order = ["dispatch-order", "pack-order", "clean-floor", "serve", "restock", "unlock", "hire", "upgrade", "buy-stock", "toggle-cold", "set-price"];
   const pick = order.flatMap((t) => legal.filter((a) => a.type === t))[0]!;
   const target = hintTarget(pick);
   if (target) { render.setHighlight([target]); hintActive = true; proxyKey = ""; }
@@ -400,13 +432,15 @@ export function showHint(): void {
   after(3, clearHint, "hint");
 }
 function hintTarget(action: Action | Command): render.Target | null {
-  if (action.type === "restock") return { kind: "display", id: action.displayId };
+  if (action.displayId) return { kind: "display", id: action.displayId };
   if (action.type === "serve") return { kind: "checkout", id: action.checkoutId };
   if (action.type === "unlock") return { kind: "department", id: action.deptId };
   if (action.type === "upgrade") return { kind: action.targetKind!, id: action.targetId };
   return null; // hire: the staff panel, nothing on the market
 }
 function hintText(action: Action): Msg {
+  if (["dispatch-order", "pack-order", "clean-floor"].includes(action.type)) return [N("Check the market desk")];
+  if (action.type === "buy-stock" || action.type === "toggle-cold" || action.type === "set-price") return [N("Check shelf {n}"), { n: action.displayId!.slice(1) }];
   if (action.type === "serve") return [N("Serve checkout {n} — guests are waiting"), { n: action.checkoutId!.slice(1) }];
   if (action.type === "restock") return [N("Restock shelf {n}"), { n: action.displayId!.slice(1) }];
   if (action.type === "unlock") return [N("You can afford to unlock a department")];
@@ -493,7 +527,7 @@ function finishRound(score: Score): void {
   buzz(session.state.phase === "won" ? 140 : 120);
   platform.flush();
   // Ranked modes (not Learn / Practice) signed in: post the total to the platform board.
-  if (platform.signedIn() && mode !== "learn" && mode !== "practice") {
+  if (platform.signedIn() && mode !== "learn" && mode !== "practice" && mode !== "market") {
     results.lb = "posting";
     void platform.postLeaderboard(score.total).then((p) => { results.lb = p; });
   }
@@ -528,8 +562,8 @@ export function leaderboardLine(): string | null {
 }
 export function onRetry(): void {
   if (!app.round) return;
-  const { mode, id } = app.round;
-  app.pending = { ...(app.pending ?? { mode }), mode, id, config: buildConfig(mode, id) };
+  const { mode, id, config } = app.round;
+  app.pending = { ...(app.pending ?? { mode }), mode, id, config: mode === "market" ? config : buildConfig(mode, id) };
   startRound();
 }
 export function onNext(): void {
@@ -591,7 +625,14 @@ export function copyInvite(): void {
 }
 export function signIn(): void { void requestSignIn().catch(() => undefined); }
 export function resetCamera(): void { render.resetCamera(); }
-export function toggleStaff(): void { app.staffOpen = !app.staffOpen; }
+export function toggleStaff(): void {
+  if (app.round?.config.marketDay) hideContextPanel();
+  app.staffOpen = !app.staffOpen;
+}
+export function toggleMarketDesk(): void {
+  app.staffOpen = false;
+  app.pick = app.pick?.kind === "market" ? null : { kind: "market" };
+}
 
 // ------------------------------------------------------------------ keyboard and gamepad (main.js keydown / pollGamepad)
 /** The action list's entries in order (screens.ts fills it each frame), and the one to focus. */

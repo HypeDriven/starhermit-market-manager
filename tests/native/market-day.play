@@ -1,0 +1,40 @@
+# Open the Market Day briefing, buy reserves, change a shelf price and send a delivery.
+# viewport 1280x720@1
+until 300 All modes
+frames 10
+click =All modes
+until 60 Market Day
+frames 10
+click =Market Day
+until 90 Start shift
+frames 10
+key Enter 1
+until 300 Checkout 1
+frames 10
+click =Rise & Crumb Bakery — shelf 1
+until 120 Supplier special
+frames 10
+click =Buy 6 for 6
+frames 10
+click =Value price · 4
+frames 10
+expect sells for 4
+save market-reserves
+click =Close
+frames 10
+click =Green Basket — shelf 3
+until 120 Buy 6 for 12
+frames 10
+click =Buy 6 for 12
+frames 10
+click =Close
+frames 10
+click =Market desk
+until 900 Pack order
+frames 10
+click =Pack order
+until 120 Send runner
+frames 10
+click =Send runner
+until 420 Order delivered
+save market-delivery

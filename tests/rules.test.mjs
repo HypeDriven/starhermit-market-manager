@@ -3,10 +3,10 @@
 
 import {
   createGame, step, applyCommand, legalActions, validateCommand, computeScore,
-  serialize, deserialize, stateHash, verifyReplay, COMMANDS, PHASE, isTerminal, restockCost,
+  serialize, deserialize, stateHash, verifyReplay, COMMANDS, PHASE, isTerminal, restockCost, supplierQuote,
 } from '../src/rules.js';
 import {
-  journeyStages, tutorialStages, challengeStages, practiceConfig, dailyConfig,
+  journeyStages, tutorialStages, challengeStages, practiceConfig, dailyConfig, marketDayConfig,
   validateAll, autoPlay, THEMES, CONTENT_VERSION,
 } from '../src/content.js';
 import { createSession, resumeSession, recordResult } from '../src/session.js';
@@ -315,5 +315,114 @@ section('achievements: full-house requires every department type');
 }
 
 // ---------------------------------------------------------------------------
+section('Market Day: pricing, wholesale reserves and cold storage');
+{
+  const config = marketDayConfig();
+  const session = createSession({ config, mode: 'market' });
+  const original = session.state.displays[0];
+  const shelfCommand = (type, displayId = original.id) => ({ type, displayId });
+  const setPrice = (price) => session.issue({ ...shelfCommand('set-price'), price });
+  ok(setPrice(original.price - 2).ok, 'choose the value price');
+  eq(session.state.displays[0].price, original.price - 2, 'the selected price applies');
+  eq(session.explain({ ...shelfCommand('set-price'), price: 100 }).reason, 'invalid-price', 'reject an unsupported price');
+  const opening = supplierQuote(session.state, original);
+  ok(opening.special, 'the bakery starts on special');
+  ok(session.issue(shelfCommand('buy-stock')).ok, 'place a wholesale order');
+  eq(session.state.departments[0].reserve, 6, 'wholesale stock enters reserves');
+  eq(session.state.money, config.startingMoney - opening.unit * opening.units, 'charge the advertised wholesale cost');
+
+  const cold = session.state.displays.find((display) => display.cold);
+  ok(session.issue(shelfCommand('toggle-cold', cold.id)).ok, 'open the cold door');
+  for (let i = 0; i < 12; i++) session.stepTick();
+  eq(session.state.market.spoiled, 1, 'leaving the door open spoils stock');
+  ok(session.issue(shelfCommand('restock', cold.id)).ok, 'refill the open fridge');
+  ok(session.issue(shelfCommand('toggle-cold', cold.id)).ok, 'close the cold door');
+  while (session.state.tick < 36) session.stepTick();
+  eq(session.state.market.spoiled, 1, 'closing the door stops spoilage');
+  ok(supplierQuote(session.state, original).unit > opening.unit, 'opening discount expires during the shift');
+  ok(session.state.market.spill, 'a spill appears during play');
+  ok(session.issue({ type: 'clean-floor' }).ok, 'clean the entrance');
+  eq(session.state.market.spill, null, 'spill cleared');
+}
+section('Market Day: prep, hires, security, floor plans and the skills board');
+{
+  const config = marketDayConfig();
+  const session = createSession({ config, mode: 'market' });
+  const first = session.state.displays[0];
+  ok(session.issue({ type: 'install-camera', displayId: first.id }).ok, 'install a department camera');
+  ok(session.issue({ type: 'buy-dough' }).ok, 'buy bakery ingredients');
+  ok(session.issue({ type: 'bake-rolls' }).ok, 'start a bakery batch');
+  eq(session.state.market.dough, 0, 'baking consumes the purchased dough');
+  while (session.state.tick < 12) session.stepTick();
+  eq(session.state.departments[0].reserve, 4, 'baked goods enter bakery reserve');
+  ok(session.issue({ type: 'hire-market', role: 'keeper' }).ok, 'hire the storage clerk');
+  ok(session.state.market.team.keeper, 'new hire stays on the staff roster');
+  const protectedState = createGame(config);
+  protectedState.tick = 32;
+  protectedState.departments[0].camera = true;
+  const after = step(protectedState);
+  eq(after.market.recovered, 1, 'camera recovers missing stock');
+  eq(after.displays[0].stock, first.stock, 'recovered stock stays on its shelf');
+
+  const wide = createGame(marketDayConfig({ wideAisles: true, stockroomLanes: true }));
+  ok(wide.displays.some((d, i) => d.y !== session.state.displays[i].y), 'moving aisles changes shelf positions');
+  ok(wide.checkouts.every((c, i) => c.y !== session.state.checkouts[i].y), 'moving checkouts changes queue positions');
+  const trained = createGame(marketDayConfig({ floral: true, trained: true }));
+  ok(trained.displays.some((d) => d.deptId.startsWith('floral-')), 'the skill unlock adds flower shelves');
+  eq(trained.config.staffEvery.cashier, 3, 'training accelerates cashiers');
+}
+
+section('Market Day: complete a shift and replay it');
+{
+  const config = marketDayConfig();
+  const session = createSession({ config, mode: 'market' });
+  const events = [];
+  const issue = (cmd) => {
+    const result = session.issue(cmd);
+    ok(result.ok, `Market Day accepts ${cmd.type}`);
+    events.push(...result.events);
+  };
+  while (!session.isOver) {
+    const state = session.state;
+    const order = state.market.order;
+    if (state.market.spill) issue({ type: 'clean-floor' });
+    if (order?.phase === 'waiting' && state.market.delivered === 0) {
+      for (const line of order.lines) {
+        const d = session.state.displays.find((display) => display.deptId === line.deptId);
+        const dept = session.state.departments.find((department) => department.id === line.deptId);
+        const cmd = { type: 'buy-stock', displayId: d.id };
+        if (dept.reserve < line.units && session.explain(cmd).ok) issue(cmd);
+      }
+      if (session.explain({ type: 'pack-order' }).ok) issue({ type: 'pack-order' });
+    }
+    if (session.state.market.order?.phase === 'packed') issue({ type: 'dispatch-order' });
+    for (const lane of state.checkouts) {
+      const cmd = { type: 'serve', checkoutId: lane.id };
+      if (session.explain(cmd).ok) issue(cmd);
+    }
+    for (const d of state.displays) {
+      if (d.stock !== 0) continue;
+      if (d.cold && d.doorSince === null) issue({ type: 'toggle-cold', displayId: d.id });
+      const cmd = { type: 'restock', displayId: d.id };
+      if (session.explain(cmd).ok) issue(cmd);
+      if (d.cold) issue({ type: 'toggle-cold', displayId: d.id });
+    }
+    events.push(...session.stepTick());
+  }
+  eq(session.state.tick, config.maxTicks, 'Market Day runs to closing');
+  eq(session.state.phase, PHASE.WON, 'the two Market Day goals are achievable');
+  eq(session.state.market.delivered, 1, 'dispatch and deliver an order');
+  const progress = { journey: {}, challenges: {}, daily: {}, achievements: {}, guestsServedTotal: 0, winStreak: 0, bestStreak: 0 };
+  recordResult(progress, session);
+  ok(progress.market.delivered && progress.market.guests >= 16, 'results fill both skill milestones');
+  ok(session.state.market.missed > 0, 'unfilled orders expire');
+  ok(events.some((event) => event.kind === 'card-start'), 'card payments use an authorization step');
+  for (const payment of ['cash', 'card']) {
+    ok(events.some((event) => event.kind === 'served' && event.payment === payment), `${payment} guests paid at checkout`);
+  }
+  const rebuilt = resumeSession(session.snapshot(), config);
+  eq(stateHash(rebuilt.state), stateHash(session.state), 'Market Day replays through closing');
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) { console.error('Failures:', failures); process.exit(1); }

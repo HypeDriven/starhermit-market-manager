@@ -82,6 +82,7 @@ const DEFAULT_PROGRESS = {
   challenges: {},   // challengeId -> { won, best }
   daily: {},        // dateIso -> { score, phase }
   tutorialsDone: [],
+  market: { delivered: false, guests: 0 },
   achievements: {}, // key -> true
   guestsServedTotal: 0,
   winStreak: 0,
@@ -117,6 +118,10 @@ export function mergeProgress(remote, local) {
     daily,
     tutorialsDone: [...new Set([...(a.tutorialsDone || []), ...(b.tutorialsDone || [])])],
     achievements: { ...obj(a.achievements), ...obj(b.achievements) },
+    market: {
+      delivered: !!(a.market?.delivered || b.market?.delivered),
+      guests: Math.max(Number(a.market?.guests) || 0, Number(b.market?.guests) || 0),
+    },
     guestsServedTotal: Math.max(Number(a.guestsServedTotal) || 0, Number(b.guestsServedTotal) || 0),
     winStreak: Number(b.winStreak) || 0,
     bestStreak: Math.max(Number(a.bestStreak) || 0, Number(b.bestStreak) || 0),
@@ -165,6 +170,12 @@ export function recordResult(progress, session) {
       table[id] = { won: cur?.won || state.phase === 'won', best: Math.max(cur?.best || 0, score.total) };
     }
   };
+  if (config.marketDay) {
+    progress.market = {
+      delivered: !!(progress.market?.delivered || state.market.delivered > 0),
+      guests: Math.max(progress.market?.guests || 0, state.stats.served),
+    };
+  }
   if (config.id.startsWith('j')) best(progress.journey, config.id);
   else if (config.id.startsWith('c')) best(progress.challenges, config.id);
   else if (config.dailyDate) {
