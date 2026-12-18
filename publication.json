@@ -12,7 +12,7 @@
     "metadataSource": "starhermit.txt",
     "createdAt": "2026-09-01T07:01:03.55155+00:00",
     "coverArtSource": "manifest",
-    "coverArtUpdatedAt": "2026-12-17T15:20:55.18135+00:00",
+    "coverArtUpdatedAt": "2026-12-18T17:33:15.363721+00:00",
     "submittedByUserId": "2712e04e-461b-4d23-81ae-e40b429128a8",
     "submittedByUsername": "starhermit",
     "hosting": {
@@ -22,9 +22,9 @@
       "pinnedCommitSha": null,
       "deployedCommitSha": null,
       "deployError": null,
-      "deployedAt": "2026-12-17T15:20:55.153462+00:00",
+      "deployedAt": "2026-12-18T17:33:15.349929+00:00",
       "externalLaunchUrl": null,
-      "engineVersion": "1.71.0",
+      "engineVersion": "1.72.0",
       "deployWarning": null
     },
     "description": "Stock shelves, manage checkout queues, and invest in staff and upgrades during a busy market shift.",
@@ -36,10 +36,10 @@
     "links": [],
     "isDisabled": false
   },
-  "publishedAt": "2026-12-17T15:20:55.390Z",
-  "sourceCommit": "0c138cc36a8115f65fd8781984fd0fdc73d35757",
-  "bytesReceived": 3693965,
-  "archiveSha256": "7e516b0185c49c2028fb5f0c944ce1c2a75f84f9aaf559b8a8ae4bd2c451cd91",
+  "publishedAt": "2026-12-18T17:33:15.477Z",
+  "sourceCommit": "9c963d5d86056ead963cb2512108d704d5ded6f3",
+  "bytesReceived": 3694014,
+  "archiveSha256": "6f40617f9b5435f8eda679606dc6f783b01261641121e747ef3572580f002e70",
   "indexSha256": "2bfc19b86bb5ff1d5c05748e065226f30dda6cfa46914b87e132570ccee25aaf",
   "result": {
     "staged": false,
@@ -48,10 +48,10 @@
     "clientPublished": true,
     "serverImageLoaded": false,
     "imageDigest": null,
-    "bytesReceived": 3693965,
+    "bytesReceived": 3694014,
     "mode": "replace",
     "filesRemoved": 0,
-    "engineVersion": "1.71.0",
+    "engineVersion": "1.72.0",
     "deployWarning": null
   },
   "liveVerification": {
